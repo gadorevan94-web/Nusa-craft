@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<!--
+NUSA BALOK - SETUP FIREBASE
+1. console.firebase.google.com > Create project
+2. Authentication > Sign-in method > aktifkan Email/Password
+3. Realtime Database > Create Database (pilih Singapore) > tab Rules, tempel lalu Publish:
+{"rules":{
+ "worlds":{".read":"auth!=null","$w":{".write":"auth!=null && !data.exists()"}},
+ "edits":{"$w":{".read":"auth!=null",".write":"auth!=null"}},
+ "players":{"$w":{".read":"auth!=null","$u":{".write":"auth!=null && auth.uid===$u"}}},
+ "saves":{"$u":{".read":"auth!=null && auth.uid===$u",".write":"auth!=null && auth.uid===$u"}}
+}}
+4. Project settings > Your apps > Web (</>) > salin firebaseConfig ke bagian "GANTI DI SINI"
+-->
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Nusa Balok</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:'Baloo 2',system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+body{overflow:hidden;background:#0d4a52;color:#17393c;touch-action:none}
+canvas{display:block}
+.screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(#8fd8f0 55%,#13808c 55%);padding:16px;z-index:5}
+.card{background:#fdf0c8;border:4px solid #17393c;border-radius:14px;padding:18px;width:min(360px,100%);max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:9px}
+h1{font-size:34px;line-height:1.1}
+input,select,button{font-size:16px;padding:9px;border-radius:8px;border:2px solid #17393c;user-select:auto;-webkit-user-select:auto}
+button{background:#d0492f;color:#fff;font-weight:800;cursor:pointer;user-select:none;-webkit-user-select:none}
+#list{display:flex;flex-direction:column;gap:6px}
+#list button{background:#13808c}
+.hide{display:none!important}
+#hud{position:fixed;inset:0;pointer-events:none;color:#fff;text-shadow:0 1px 3px #000}
+#hud button{pointer-events:auto;touch-action:none}
+#info{position:absolute;top:8px;left:8px;max-width:70%;white-space:pre-line}
+#cross{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px}
+#exit{position:absolute;top:8px;right:8px}
+#bar{position:absolute;bottom:8px;left:0;right:0;display:flex;justify-content:center;gap:3px}
+#bar button{width:52px;height:52px;font-size:11px;line-height:1.3;padding:0;white-space:pre-line;text-shadow:0 1px 2px #000}
+#bar button.on{border:4px solid #fff}
+.pad{position:absolute;bottom:68px;display:none;grid-template-columns:repeat(3,50px);gap:4px}
+.pad button{height:50px;background:#17393c99}
+@media(pointer:coarse){.pad{display:grid}}
+#root{position:fixed;inset:0;overflow:hidden}
+@media(orientation:portrait) and (pointer:coarse){
+ #root{inset:auto;top:0;left:100vw;left:100dvw;width:100vh;width:100dvh;height:100vw;height:100dvw;transform-origin:top left;transform:rotate(90deg)}
+}
+.row{display:flex;gap:8px}.row button{flex:1}
+.wide{width:min(600px,100%);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.wide h2{grid-column:1/-1}
+.col{display:flex;flex-direction:column;gap:9px}
+</style>
+</head>
+<body>
+<div id="root">
+<div id="login" class="screen"><div class="card">
+ <h1>🏝️ Nusa Balok</h1>
+ <input id="user" placeholder="Username" maxlength="14" autocapitalize="off">
+ <input id="pass" type="password" placeholder="Password (minimal 6)">
+ <div class="row"><button id="bLogin">Masuk</button><button id="bReg">Buat akun</button></div>
+ <p id="msg"></p>
+</div></div>
+<div id="menu" class="screen hide"><div class="card wide">
+ <h2 id="hello"></h2>
+ <div class="col">
+ <input id="wname" placeholder="Nama dunia baru" maxlength="20">
+ <select id="wmode"><option value="survival">Survival</option><option value="creative">Creative</option></select>
+ <button id="bNew">Buat dunia</button>
+ <button id="bOut">Keluar akun</button>
+ </div>
+ <div class="col"><b>Gabung dunia (mabar)</b><div id="list"></div></div>
+</div></div>
+<div id="hud" class="hide">
+ <div id="info"></div><div id="cross">+</div><button id="exit">Keluar</button>
+ <div class="pad" style="left:6px">
+  <i></i><button data-k="KeyW">▲</button><i></i>
+  <button data-k="KeyA">◀</button><button data-k="KeyS">▼</button><button data-k="KeyD">▶</button>
+ </div>
+ <div class="pad" style="right:6px">
+  <button id="bDig">⛏️</button><button id="bPut">🧱</button><button data-k="Space">⤒</button>
+  <i></i><button id="bFly">🕊️</button><button data-k="ShiftLeft">⤓</button>
+ </div>
+ <div id="bar"></div>
+</div>
+</div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getDatabase,ref,set,get,push,onValue,onChildAdded,onChildChanged,onDisconnect,remove} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ===== GANTI DI SINI =====
+const firebaseConfig={
+  apiKey:"AIzaSyBRaEAJOAEEHZz1z1RdA7r1r_h8duzJbCk",
+  authDomain:"nusa-balok.firebaseapp.com",
+  databaseURL:"https://nusa-balok-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:"nusa-balok",
+  appId:"1:327344930716:web:5c28abe7770cf55bb5d259"
+};
+// =========================
+
+const $=id=>document.getElementById(id);
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getDatabase(app);
+const show=s=>["login","menu","hud"].forEach(i=>$(i).classList.toggle("hide",i!==s));
+const say=t=>$("msg").textContent=t;
+let me,started=false;
+
+async function account(isNew){
+  const n=$("user").value.trim().toLowerCase(),p=$("pass").value;
+  if(!/^[a-z0-9_]{3,14}$/.test(n))return say("Username 3-14 huruf/angka, tanpa spasi");
+  if(firebaseConfig.apiKey.startsWith("ISI"))return say("Isi dulu firebaseConfig di file HTML");
+  say("Memproses...");
+  try{await (isNew?createUserWithEmailAndPassword:signInWithEmailAndPassword)(auth,n+"@nusabalok.example.com",p)}
+  catch(e){say("Gagal: "+e.code)}
+}
+// Android: layar penuh + kunci landscape. Kalau tidak bisa (iPhone), CSS #root yang memutar.
+async function landscape(){
+  if(!matchMedia("(pointer:coarse)").matches)return;
+  try{
+    if(!document.fullscreenElement)await document.documentElement.requestFullscreen();
+    await screen.orientation.lock("landscape");
+  }catch{}
+}
+$("bLogin").onclick=()=>{landscape();account(false)};
+$("bReg").onclick=()=>{landscape();account(true)};
+$("bOut").onclick=()=>signOut(auth).then(()=>location.reload());
+
+onAuthStateChanged(auth,u=>{
+  if(!u)return show("login");
+  me={id:u.uid,name:u.email.split("@")[0]};
+  $("hello").textContent="Halo, "+me.name;
+  show("menu");
+  onValue(ref(db,"worlds"),s=>{
+    $("list").replaceChildren(...Object.entries(s.val()||{}).map(([id,w])=>{
+      const b=document.createElement("button");
+      b.textContent=`${w.name} (${w.mode}) oleh ${w.owner}`;
+      b.onclick=()=>{landscape();play(id,w).catch(e=>alert(e.message))};
+      return b;
+    }));
+  },e=>alert(e.message));
+});
+
+$("bNew").onclick=async()=>{
+  landscape();
+  const w={name:$("wname").value.trim()||"Pulau "+me.name,mode:$("wmode").value,owner:me.name,seed:Math.random()*1e5|0};
+  try{const r=push(ref(db,"worlds"));await set(r,w);await play(r.key,w)}catch(e){alert(e.message)}
+};
+
+async function play(id,world){
+  if(started)return; started=true;
+  const W=64,H=32,SEA=6,survival=world.mode==="survival";
+  const BLOCKS=[null,["Rumput",0x3fae6a],["Tanah",0xa4583a],["Batu",0x6b7280],["Pasir",0xe8cf8e],["Kelapa",0x8a5a32],["Daun",0x1f8a5b],["Bambu",0xb9b832],["Bata",0xd0492f]];
+
+  // ===== DUNIA =====
+  const grid=new Uint8Array(W*H*W);
+  const inside=(x,y,z)=>x>=0&&x<W&&y>=0&&y<H&&z>=0&&z<W;
+  const gb=(x,y,z)=>y<0?1:inside(x,y,z)?grid[x+W*(z+W*y)]:0;
+  const sb=(x,y,z,b)=>{if(inside(x,y,z))grid[x+W*(z+W*y)]=b};
+  const rnd=(x,z,s)=>{const n=Math.sin(x*127.1+z*311.7+s)*43758.5453;return n-Math.floor(n)};
+  const noise=(x,z,s)=>{
+    const i=Math.floor(x),j=Math.floor(z);let u=x-i,v=z-j;u=u*u*(3-2*u);v=v*v*(3-2*v);
+    const a=rnd(i,j,s),b=rnd(i+1,j,s),c=rnd(i,j+1,s),d=rnd(i+1,j+1,s);
+    return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+  };
+  const S=world.seed;
+  for(let x=0;x<W;x++)for(let z=0;z<W;z++){
+    const d=Math.hypot(x-32,z-32)/32;
+    const h=Math.max(1,Math.floor(4+noise(x/14,z/14,S)*12+noise(x/5,z/5,S+9)*3-d*d*8));
+    for(let y=0;y<=h;y++)sb(x,y,z,y<h-2?3:h<=SEA+1?4:y<h?2:1);
+    if(h>SEA+1&&x>2&&z>2&&x<W-3&&z<W-3){
+      if(rnd(x,z,S+5)>.985){ // pohon kelapa
+        const t=h+5;
+        for(let y=h+1;y<=t;y++)sb(x,y,z,5);
+        sb(x,t+1,z,6);
+        for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){sb(x+a,t,z+b,6);sb(x+2*a,t,z+2*b,6);sb(x+3*a,t-1,z+3*b,6)}
+      }else if(rnd(x,z,S+7)>.985)for(let y=h+1;y<h+4;y++)sb(x,y,z,7);
+    }
+  }
+  const ed=ref(db,"edits/"+id);
+  let dirty=true;
+  const apply=s=>{const [x,y,z]=s.key.split("_").map(Number);sb(x,y,z,s.val());dirty=true};
+  (await get(ed)).forEach(apply);
+  onChildAdded(ed,apply);onChildChanged(ed,apply);
+  const edit=(x,y,z,b)=>set(ref(db,`edits/${id}/${x}_${y}_${z}`),b);
+
+  // ===== GRAFIK =====
+  const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,200);
+  const ren=new THREE.WebGLRenderer({antialias:true}),cv=ren.domElement;
+  ren.setPixelRatio(Math.min(devicePixelRatio,1.5));
+  const root=$("root");root.prepend(cv);
+  onresize=()=>{cam.aspect=root.clientWidth/root.clientHeight;cam.updateProjectionMatrix();ren.setSize(root.clientWidth,root.clientHeight)};
+  onresize();
+  const sun=new THREE.DirectionalLight(0xfff1d6,1.6),amb=new THREE.HemisphereLight(0xdff6ff,0x8a6a4a,1.6);
+  sun.position.set(1,2,.6);scene.add(sun,amb);
+  scene.background=new THREE.Color();scene.fog=new THREE.Fog(0,30,90);
+  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshLambertMaterial(),50000);
+  mesh.frustumCulled=false;scene.add(mesh);
+  const sea=new THREE.Mesh(new THREE.PlaneGeometry(400,400),new THREE.MeshLambertMaterial({color:0x1fb6c9,transparent:true,opacity:.65}));
+  sea.rotation.x=-Math.PI/2;sea.position.set(32,SEA+.8,32);scene.add(sea);
+  const mat=new THREE.Matrix4(),col=new THREE.Color();
+  function build(){
+    let n=0;
+    for(let x=0;x<W;x++)for(let y=0;y<H;y++)for(let z=0;z<W;z++){
+      const b=gb(x,y,z);
+      if(!b||(gb(x+1,y,z)&&gb(x-1,y,z)&&gb(x,y+1,z)&&gb(x,y-1,z)&&gb(x,y,z+1)&&gb(x,y,z-1)))continue;
+      mesh.setMatrixAt(n,mat.makeTranslation(x+.5,y+.5,z+.5));
+      mesh.setColorAt(n++,col.setHex(BLOCKS[b][1]).multiplyScalar(.82+rnd(x+y*7,z,1)*.25));
+    }
+    mesh.count=n;mesh.instanceMatrix.needsUpdate=true;mesh.instanceColor.needsUpdate=true;
+  }
+  const part=(parent,geo,color,x,y,z)=>{
+    const o=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));o.position.set(x,y,z);parent.add(o);return o;
+  };
+  function avatar(name){ // penjelajah bercaping
+    const g=new THREE.Group();
+    part(g,new THREE.CapsuleGeometry(.28,.5,4,8),0xd0492f,0,.55,0);
+    part(g,new THREE.SphereGeometry(.26,12,10),0xc98b62,0,1.3,0);
+    part(g,new THREE.ConeGeometry(.5,.28,12),0xe8c56a,0,1.6,0);
+    for(const x of [-.09,.09])part(g,new THREE.SphereGeometry(.04),0x111111,x,1.32,-.25);
+    const c=document.createElement("canvas");c.width=256;c.height=64;
+    const t=c.getContext("2d");t.font="bold 36px sans-serif";t.textAlign="center";t.fillStyle="#fff";t.lineWidth=6;
+    t.strokeText(name,128,44);t.fillText(name,128,44);
+    const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c)}));
+    s.scale.set(2,.5,1);s.position.y=2.1;g.add(s);scene.add(g);return g;
+  }
+
+  // ===== PEMAIN =====
+  const spawn=()=>{let y=H-1;while(y>0&&!gb(32,y,32))y--;return new THREE.Vector3(32.5,y+1.05,32.5)};
+  const sv=ref(db,`saves/${me.id}/${id}`),old=(await get(sv)).val();
+  const p=old?new THREE.Vector3(old.x,old.y,old.z):spawn();
+  let hp=old?.hp??10,inv=old?.inv??Array(9).fill(0),sel=1,fly=false,vy=0,yaw=0,pitch=-.2,online=1,note="",night=false;
+  const solid=(x,y,z)=>gb(Math.floor(x),Math.floor(y),Math.floor(z))>0;
+  const hit=(x,y,z)=>[-.3,.3].some(a=>[-.3,.3].some(c=>[0,.9,1.7].some(h=>solid(x+a,y+h,z+c))));
+
+  // ===== MABAR =====
+  const my=ref(db,`players/${id}/${me.id}`),others={};
+  let sent="";
+  onValue(ref(db,".info/connected"),s=>{if(s.val()){onDisconnect(my).remove();sent=""}});
+  onValue(ref(db,"players/"+id),s=>{
+    const all=s.val()||{};delete all[me.id];
+    online=Object.keys(all).length+1;
+    for(const u in others)if(!all[u]){scene.remove(others[u]);delete others[u]}
+    for(const u in all){const a=all[u],o=others[u]||=avatar(a.n);o.position.set(a.x,a.y,a.z);o.rotation.y=a.r}
+  });
+  setInterval(()=>{
+    const d={n:me.name,x:+p.x.toFixed(2),y:+p.y.toFixed(2),z:+p.z.toFixed(2),r:+yaw.toFixed(2)},j=JSON.stringify(d);
+    if(j!==sent){sent=j;set(my,d)}
+  },150);
+  const save=()=>set(sv,{x:p.x,y:p.y,z:p.z,hp,inv});
+  setInterval(save,3000);
+
+  // ===== BAYANG (musuh malam, survival) =====
+  const foes=[];
+  const clearFoes=()=>{foes.forEach(f=>scene.remove(f));foes.length=0};
+  setInterval(()=>{
+    if(!survival||!night||foes.length>=3||document.hidden)return;
+    const a=Math.random()*6.28,f=new THREE.Mesh(new THREE.IcosahedronGeometry(.45),new THREE.MeshBasicMaterial({color:0x351a5e}));
+    for(const x of [-.15,.15])part(f,new THREE.SphereGeometry(.08),0xffdd33,x,.08,.4).material.emissive.setHex(0xffcc00);
+    f.position.set(p.x+Math.cos(a)*14,p.y+1,p.z+Math.sin(a)*14);f.hp=3;foes.push(f);scene.add(f);
+  },4000);
+  function hurt(n){
+    hp-=n;
+    if(hp<=0){hp=10;p.copy(spawn());vy=0;clearFoes();note="Kamu pingsan! Kembali ke awal";setTimeout(()=>note="",3000)}
+  }
+
+  // ===== AKSI =====
+  const dir=new THREE.Vector3();
+  function aim(){
+    cam.getWorldDirection(dir);let prev;
+    for(let t=0;t<6;t+=.05){
+      const c=cam.position.clone().addScaledVector(dir,t).floor();
+      if(gb(c.x,c.y,c.z))return {block:c,prev};
+      prev=c;
+    }
+  }
+  function dig(){
+    cam.getWorldDirection(dir);
+    for(const f of foes){
+      const v=f.position.clone().sub(cam.position);
+      if(v.length()<4&&v.normalize().dot(dir)>.9){
+        if(!--f.hp){scene.remove(f);foes.splice(foes.indexOf(f),1)}else f.position.addScaledVector(dir,1.5);
+        return;
+      }
+    }
+    const a=aim();if(!a)return;
+    const {x,y,z}=a.block;if(y<1||!inside(x,y,z))return;
+    if(survival)inv[gb(x,y,z)]++;
+    edit(x,y,z,0);hud();
+  }
+  function place(){
+    const c=aim()?.prev;if(!c)return;
+    const {x,y,z}=c;
+    if(y<1||!inside(x,y,z)||(survival&&!inv[sel]))return;
+    sb(x,y,z,sel);const stuck=hit(p.x,p.y,p.z);sb(x,y,z,0);
+    if(stuck)return;
+    if(survival)inv[sel]--;
+    edit(x,y,z,sel);hud();
+  }
+  const toggleFly=()=>{if(!survival){fly=!fly;vy=0}};
+
+  // ===== HUD & KONTROL =====
+  BLOCKS.slice(1).forEach(([,c],i)=>{
+    const b=document.createElement("button");b.style.background="#"+c.toString(16).padStart(6,"0");
+    b.onpointerdown=()=>{sel=i+1;hud()};$("bar").append(b);
+  });
+  function hud(){
+    [...$("bar").children].forEach((b,i)=>{b.classList.toggle("on",sel===i+1);b.textContent=BLOCKS[i+1][0]+(survival?"\n"+inv[i+1]:"")});
+    $("info").textContent=`${world.name} - ${online} online\n${survival?"❤️ Nyawa "+Math.ceil(hp)+"/10":"Creative, F = terbang"}${night?"\n🌙 Malam":""}\n${note}`;
+  }
+  setInterval(hud,250);
+  const k={};
+  onkeydown=e=>{k[e.code]=true;if(e.code==="KeyF")toggleFly();const n=+e.key;if(n>=1&&n<=8){sel=n;hud()}};
+  onkeyup=e=>k[e.code]=false;
+  onblur=()=>{for(const c in k)k[c]=false};
+  const look=(x,y)=>{yaw-=x*.0025;pitch=Math.max(-1.55,Math.min(1.55,pitch-y*.0025))};
+  let drag;
+  cv.onpointerdown=e=>{
+    if(e.pointerType!=="mouse")drag=e;
+    else if(document.pointerLockElement!==cv)cv.requestPointerLock();
+    else e.button===2?place():dig();
+  };
+  cv.onpointermove=e=>{if(drag&&e.pointerId===drag.pointerId){let x=e.clientX-drag.clientX,y=e.clientY-drag.clientY;
+    if(matchMedia("(orientation:portrait) and (pointer:coarse)").matches)[x,y]=[y,-x];
+    look(x*2,y*2);drag=e}};
+  onmousemove=e=>{if(document.pointerLockElement===cv)look(e.movementX,e.movementY)};
+  oncontextmenu=e=>e.preventDefault();
+  document.querySelectorAll("[data-k]").forEach(b=>{
+    b.onpointerdown=()=>k[b.dataset.k]=true;
+    b.onpointerup=b.onpointercancel=b.onpointerleave=()=>k[b.dataset.k]=false;
+  });
+  $("bDig").onpointerdown=dig;$("bPut").onpointerdown=place;$("bFly").onpointerdown=toggleFly;
+  $("exit").onclick=async()=>{await save();await remove(my);location.reload()};
+  document.activeElement.blur();
+  show("hud");hud();
+
+  // ===== LOOP =====
+  let last=performance.now();
+  ren.setAnimationLoop(now=>{
+    const dt=Math.max(0,Math.min((now-last)/1000,.05));last=now;
+    const f=(k.KeyW?1:0)-(k.KeyS?1:0),r=(k.KeyD?1:0)-(k.KeyA?1:0),v=(fly?11:5)*dt;
+    const sin=Math.sin(yaw),cos=Math.cos(yaw),dx=(cos*r-sin*f)*v,dz=(-cos*f-sin*r)*v;
+    const wet=p.y<SEA+.5;
+    if(fly)vy=((k.Space?1:0)-(k.ShiftLeft?1:0))*8;
+    else if(wet)vy=k.Space?4:Math.max(vy-8*dt,-2);
+    else{
+      if(k.Space&&vy<=0&&hit(p.x,p.y-.1,p.z))vy=8;
+      vy=Math.max(vy-24*dt,-30);
+    }
+    if(hit(p.x,p.y,p.z))p.y+=.1; // bebaskan kalau tertimbun
+    else{
+      if(!hit(p.x+dx,p.y,p.z))p.x+=dx;
+      if(!hit(p.x,p.y,p.z+dz))p.z+=dz;
+      if(!hit(p.x,p.y+vy*dt,p.z))p.y+=vy*dt;
+      else{if(survival&&vy<-14)hurt(Math.floor((-vy-12)/2));vy=0}
+    }
+    p.x=Math.max(.3,Math.min(W-.3,p.x));p.z=Math.max(.3,Math.min(W-.3,p.z));
+    cam.position.set(p.x,p.y+1.5,p.z);cam.rotation.set(pitch,yaw,0,"YXZ");
+
+    // siang-malam (sama untuk semua pemain)
+    const day=Math.max(.18,Math.min(1,Math.sin(Date.now()/240000*6.283)*2+1));
+    night=day<.3;
+    scene.background.setHex(0x8fd8f0).multiplyScalar(day);scene.fog.color.copy(scene.background);
+    sun.intensity=amb.intensity=1.6*day;
+
+    if(!night)clearFoes();
+    if(survival)hp=Math.min(10,hp+dt*.15);
+    for(const e of [...foes]){
+      const to=cam.position.clone().sub(e.position);to.y-=.5;
+      e.lookAt(cam.position);
+      if(to.length()<1.1){hurt(1.5*dt);continue}
+      const next=e.position.clone().addScaledVector(to.normalize(),2.2*dt);
+      if(!solid(next.x,next.y,next.z))e.position.copy(next);
+      else if(!solid(e.position.x,e.position.y+.7,e.position.z))e.position.y+=2*dt;
+    }
+    if(dirty){build();dirty=false}
+    ren.render(scene,cam);
+  });
+}
+</script>
+</body>
+</html>
